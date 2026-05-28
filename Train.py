@@ -1,14 +1,15 @@
-from torch.utils.data import Dataset,DataLoader
-import torch.nn as nn
 import json
+
+import numpy as np
 import torch
-import numpy as np 
-from NeuralNetwork import bag_of_words, tokenize, stem
+import torch.nn as nn
+from torch.utils.data import DataLoader, Dataset
+
 from Brain import NeuralNet
-import matplotlib.pyplot as plt
+from config import config
+from NeuralNetwork import bag_of_words, stem, tokenize
 
-
-with open("intents.json",'r', encoding="utf-8") as f:
+with open("intents.json", encoding="utf-8") as f:
     intents = json.load(f)
 
 all_words = []
@@ -39,8 +40,8 @@ for (pattern_sentence,tag) in xy:
     label = tags.index(tag)
     y_train.append(label)
 
-x_train = np.array(x_train)
-y_train = np.array(y_train)
+x_train = np.array(x_train)  # type: ignore[assignment]
+y_train = np.array(y_train)  # type: ignore[assignment]
 
 # num_epochs = 1000
 # batch_size = 8
@@ -135,7 +136,8 @@ data = {
     "tags": tags
 }
 
-FILE = "TrainData.pth"
+config.model_path.parent.mkdir(parents=True, exist_ok=True)
+FILE = str(config.model_path)
 torch.save(data, FILE)
 
 print(f"Training Complete, File Saved To {FILE}")

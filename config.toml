@@ -1,0 +1,90 @@
+# MadMax configuration. Committed defaults. Override secrets in `.env`.
+
+[assistant]
+name = "MadMax"
+wake_words = ["mad max", "madmax", "hey madmax", "hey mad max"]
+stop_words = ["stop", "stop listening", "shut up", "shutdown"]
+
+[classifier]
+model_path = "models/TrainData.pth"
+confidence_threshold = 0.75
+# Backend: "mlp" (default, no extra deps) or "embeddings" (requires
+# `uv add sentence-transformers`, downloads ~80MB on first run, handles
+# paraphrases far better).
+backend = "mlp"
+embedding_model = "sentence-transformers/all-MiniLM-L6-v2"
+# Softmax temperature applied to cosine similarities. Higher = sharper.
+embedding_temperature = 10.0
+
+[voice]
+# "pyttsx3"  — local TTS via SAPI5 / NSSpeech / espeak. No extra deps.
+# "edge-tts" — Microsoft Edge online neural voices. Cross-platform, more
+#              natural, but needs internet. Install: `uv sync --extra tts`.
+backend = "pyttsx3"
+engine = "sapi5"       # pyttsx3 driver; Windows-only, ignored elsewhere
+rate = 170             # pyttsx3 words-per-minute
+voice_index = 0        # which installed voice to use (pyttsx3)
+edge_voice = "en-US-AriaNeural"   # voice id when backend = "edge-tts"
+
+[wake_word]
+# "keyword"      — substring-match wake words in the ASR transcript (default,
+#                  no extra deps). Cheap, but ASR runs on every utterance.
+# "openwakeword" — continuous raw-audio wake detection via openWakeWord. ASR
+#                  only fires AFTER a wake event. Install: `uv sync --extra wake`.
+backend = "keyword"
+model = "hey_jarvis"    # pretrained openWakeWord model
+threshold = 0.5
+
+[llm]
+# When the intent classifier is uncertain, route the utterance to an LLM
+# instead of giving up. Empty backend = "none" disables.
+#
+# Free options (no card required):
+#   "gemini"        — Google AI Studio. Free tier, easy. GEMINI_API_KEY in .env.
+#                     Get at https://aistudio.google.com.
+#                     Recommended model: "gemini-2.0-flash"
+#   "openai_compat" + Groq:
+#                     OPENAI_API_KEY=gsk_... in .env
+#                     OPENAI_BASE_URL=https://api.groq.com/openai/v1
+#                     Model: "llama-3.3-70b-versatile"
+#   "openai_compat" + Ollama (fully local, no key needed):
+#                     OPENAI_BASE_URL=http://localhost:11434/v1 in .env
+#                     Model: "llama3.2" (whatever you've `ollama pull`'d)
+#
+# Paid:
+#   "anthropic"     — Claude. ANTHROPIC_API_KEY in .env.
+#                     Recommended model: "claude-haiku-4-5-20251001"
+#   "openai_compat" + OpenAI proper: OPENAI_API_KEY, leave OPENAI_BASE_URL empty.
+#                     Model: "gpt-4o-mini" or similar.
+backend = "none"
+model = "gemini-2.0-flash"
+max_tokens = 512
+memory_turns = 6
+system_prompt = """You are MadMax, a helpful voice assistant. Keep replies short and conversational — 1-2 sentences when possible, since they'll be read aloud. Don't use markdown."""
+
+[asr]
+# Speech recognition backend.
+# "google"  — uses speech_recognition + Google's free Web ASR. Requires
+#             internet, sends audio off-device, no extra deps. Default.
+# "whisper" — runs faster-whisper locally. Offline, more accurate, larger
+#             install. Activate with: `uv sync --extra whisper`.
+backend = "google"
+whisper_model = "base.en"        # tiny.en | base.en | small.en | medium.en
+whisper_device = "auto"          # auto | cpu | cuda
+whisper_compute_type = "int8"    # int8 | int8_float16 | float16 | float32
+
+# Per-OS app launchers. Empty string ⇒ MadMax politely refuses on that OS.
+[apps.windows]
+cmd     = "cmd.exe"
+word    = "winword"
+vscode  = "code"
+
+[apps.macos]
+cmd     = "open -a Terminal"
+word    = ""           # no Word on most Macs by default
+vscode  = "code"
+
+[apps.linux]
+cmd     = "x-terminal-emulator"
+word    = "libreoffice --writer"
+vscode  = "code"

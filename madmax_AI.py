@@ -1,139 +1,168 @@
-import os
-import eel
-from Task import InputExecution
-from Task import NonInputExecution
-from Speak import Say
-from Listen import Listen
-import random
 import json
-import torch
-from Brain import NeuralNet
-from NeuralNetwork import bag_of_words, tokenize
+import os
+import random
+import threading
 
+import eel
+
+import llm
+import wake_word
+from actions import dispatch as run_action
+from classifier import classify as classify_intent
+from config import config
+from Listen import Listen
+from Speak import Say
 
 eel.init("www")
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-with open("intents.json", "r", encoding='utf-8') as json_data:
+with open("intents.json", encoding='utf-8') as json_data:
     intents = json.load(json_data)
 
-FILE = "TrainData.pth"
-data = torch.load(FILE)
 
-input_size = data["input_size"]
-hidden_size = data["hidden_size"]
-output_size = data["output_size"]
-all_words = data["all_words"]
-tags = data["tags"]
-model_state = data["model_state"]
+Name = config.assistant_name
+WAKE_WORDS = set(config.wake_words)
+STOP_WORDS = set(config.stop_words)
+CONFIDENCE_THRESHOLD = config.confidence_threshold
 
-model = NeuralNet(input_size, hidden_size, output_size).to(device)
-model.load_state_dict(model_state)
-model.eval()
+_listening = False
+_loop_thread = None
+_loop_lock = threading.Lock()
 
 
-Name = "MadMax"
-listening = False
+def _push(user_text: str, assistant_text: str) -> None:
+    """Push a single completed turn to the front-end."""
+    try:
+        eel.update_messages(  # type: ignore[attr-defined]
+            f"User: {user_text}" if user_text else "",
+            f"Assistant: {assistant_text}" if assistant_text else "",
+        )()
+    except Exception as exc:  # eel callbacks raise if no client is connected
+        print(f"[ui] push failed: {exc}")
+
+
+def _status(text: str) -> None:
+    """Push an ephemeral status line ("Listening…", "Recognizing…", etc.).
+
+    Distinct from `_push` so the conversation isn't clobbered with placeholders.
+    The UI is free to render this in a smaller/secondary slot.
+    """
+    try:
+        eel.update_status(text)()  # type: ignore[attr-defined]
+    except Exception:
+        # Old front-ends without update_status just silently ignore.
+        pass
+
+
+def _handle(sentence: str) -> str:
+    """Classify a single utterance and run its action. Returns the spoken reply."""
+    tag, prob = classify_intent(sentence)
+
+    # Low confidence → optionally route to an LLM. If the LLM is disabled or
+    # fails, fall through to the silent return that signals "didn't understand".
+    if prob <= CONFIDENCE_THRESHOLD:
+        if llm.is_active():
+            reply = llm.chat(sentence)
+            if reply:
+                Say(reply)
+                return reply
+        return ""
+
+    for intent in intents["intents"]:
+        if intent["tag"] != tag:
+            continue
+        reply = random.choice(intent["responses"])
+        action = intent.get("action", "none")
+        return run_action(action, reply, sentence) or reply
+
+    return ""
+
+
+def _listen_loop() -> None:
+    """Background loop: listen → classify → act → push to UI. Honors wake/stop.
+
+    With `backend = "openwakeword"`, this loop blocks on a wake-word detector
+    BEFORE running ASR — so ambient speech is ignored entirely. With the
+    default `"keyword"` backend, ASR runs on every utterance and wake/stop
+    words are matched in the transcript (less efficient, no extra deps).
+    """
+    global _listening
+    pre_detect = wake_word.using_pre_detect()
+    awake = not pre_detect  # If pre-detecting, stay dormant until a wake event.
+    _push("", "Listening... say 'stop' to end.")
+
+    while _listening:
+        if pre_detect and not awake:
+            _status("Waiting for wake word...")
+            try:
+                if not wake_word.wait_for_wake(timeout=1.0):
+                    continue  # let the loop re-check _listening
+            except Exception as exc:
+                print(f"[wake] {exc}")
+                continue
+            awake = True
+            Say("Yes?")
+            _push("", "Yes?")
+
+        _status("Listening...")
+        sentence = Listen()
+        _status("Recognizing...")
+        if not sentence:
+            continue
+
+        low = sentence.lower().strip()
+
+        if any(w in low for w in STOP_WORDS):
+            Say("Listening stopped.")
+            _push(sentence, "Listening stopped.")
+            _listening = False
+            break
+
+        if not pre_detect and wake_word.is_wake_phrase(low):
+            awake = True
+            Say("Yes?")
+            _push(sentence, "Yes?")
+            continue
+
+        if not awake:
+            continue
+
+        _status("Thinking...")
+        try:
+            reply = _handle(sentence)
+        except Exception as exc:
+            reply = f"Sorry, something went wrong: {exc}"
+            Say(reply)
+
+        _push(sentence, reply or "(no response)")
+        _status("")
+
+        # After answering one request in pre-detect mode, go dormant again so
+        # we only act on intentional wake-word triggers.
+        if pre_detect:
+            awake = False
+
 
 @eel.expose
 def start_main_code():
-    global listening 
-    listening = True
-    response=Main()
-    # return response
-    return {'response1': f"User: {response['input']}", 'response2': f"Assistant: {response['output']}"}
-
-def Main():
-    global listening
-    response = {'input': '', 'output': ''}
-    print(response)  # Flag to indicate whether to listen or not
-
-    while True:
-        sentence = Listen()
-        result = str(sentence)
-        response['input'] = sentence
-
-        if sentence.lower() == 'mad max'.lower():
-            Say("Listening started.")
-            listening = True
-            continue  # Skip the rest of the loop and go to the next iteration
-
-        if sentence.lower() == 'stop'.lower():
-            Say("Listening stopped.")
-            listening = False
-            break  # Exit the loop and end the program
-
-        if not listening:
-            # If not in listening mode, continue to the next iteration
-            continue
-
-        # Process the user input when in listening mode
-        sentence = tokenize(sentence)
-        X = bag_of_words(sentence, all_words)
-        X = X.reshape(1, X.shape[0])
-        X = torch.from_numpy(X).to(device)
-
-        output = model(X)
-
-        _, predicted = torch.max(output, dim=1)
-
-        tag = tags[predicted.item()]
-
-        probs = torch.softmax(output, dim=1)
-        prob = probs[0][predicted.item()]
-
-        if prob.item() > 0.75:
-            for intent in intents['intents']:
-                if tag == intent["tag"]:
-                    reply = random.choice(intent["responses"])
-
-                    if "time" in reply:
-                        time = NonInputExecution(reply)
-                        response['output'] = time
-
-                    elif "date" in reply:
-                        date = NonInputExecution(reply)
-                        response['output'] = date
-
-                    elif "wikipedia" in reply:
-                        output = InputExecution(reply, sentence)
-                        response['output'] = output
-
-                    elif "google" in reply:
-                        InputExecution(reply, result)
-
-                    elif "youtube" in reply:
-                        NonInputExecution(reply)
-
-                    elif "temperature" in reply:
-                        output = InputExecution(reply, result)
-                        response['output'] = output
-
-                    elif "explain" in reply:
-                        output = InputExecution(reply, result)
-                        response['output'] = output
+    """Start the listen loop in the background. Safe to call repeatedly."""
+    global _listening, _loop_thread
+    with _loop_lock:
+        if _listening and _loop_thread and _loop_thread.is_alive():
+            return {"status": "already_running"}
+        _listening = True
+        _loop_thread = threading.Thread(target=_listen_loop, daemon=True)
+        _loop_thread.start()
+    return {"status": "started"}
 
 
-                    elif "command prompt" in reply:
-                        NonInputExecution(reply)
-                        
-                    elif "word" in reply:
-                        NonInputExecution(reply)
-
-                    elif "vs code" in reply:
-                        NonInputExecution(reply)
+@eel.expose
+def stop_main_code():
+    """Signal the listen loop to exit."""
+    global _listening
+    _listening = False
+    return {"status": "stopping"}
 
 
-                    else:
-                        Say(reply)
-                        response['output'] = reply
-
-        return response
-
-# Example usage:
 if __name__ == "__main__":
-    eel.init("www")
-
     os.system('start msedge.exe --app="http://localhost:8000/index.html"')
-
-    eel.start('index.html', mode=None, host='localhost', block=True)
+    eel.start("index.html", mode=None, host="localhost", block=True)

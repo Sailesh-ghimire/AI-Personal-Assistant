@@ -1,132 +1,99 @@
+"""Side-effecting handlers used by `actions.py`.
+
+Cross-platform launchers read commands from `config.toml`'s `[apps.<os>]`
+table. An empty string means "MadMax has no launcher configured for this OS"
+and we politely speak that fact instead of crashing.
+"""
+
+from __future__ import annotations
+
 import datetime
-from Speak import Say
-import webbrowser
-from googlesearch import search
-from bs4 import BeautifulSoup
-import requests
+import shlex
 import subprocess
+import sys
+import webbrowser
+
+import requests
+from bs4 import BeautifulSoup
+
+from config import config
+from Speak import Say
 
 
-def Time():
-    time = datetime.datetime.now().strftime("%H:%M")
-    Say(time)
-    return time
+def Time() -> str:
+    t = datetime.datetime.now().strftime("%H:%M")
+    Say(t)
+    return t
 
-def Date():
-    date = datetime.date.today()
-    Say(date)
-    return date
 
-def OpenYouTube():
+def Date() -> str:
+    d = str(datetime.date.today())
+    Say(d)
+    return d
+
+
+def OpenYouTube() -> str:
     webbrowser.open("https://www.youtube.com")
-    return "Youtube opened."
+    return "YouTube opened."
 
-def OpenCommandPrompt():
-    subprocess.run(["cmd.exe"], shell=True)
 
-def OpenMicrosoftWord():
-    subprocess.run(["start", "winword"], shell=True)
-
-def OpenVSCode():
-    subprocess.run(["code"], shell=True)
-
-def GetTemperature(place):
+def _launch(app_name: str) -> bool:
+    """Launch an app via `config.apps[<name>]`. Returns False if not configured."""
+    cmd = config.apps.get(app_name, "")
+    if not cmd:
+        Say(f"I don't have {app_name} configured on this system.")
+        return False
     try:
-        url = f"https://www.google.com/search?q={place} temperature"
-        r = requests.get(url)
-        data = BeautifulSoup(r.text, "html.parser")
-        
-        # Extract temperature information using a more specific class
-        temp_element = data.find("div", class_="BNeawe iBp4i AP7Wnd")
-        
-
-        if temp_element:
-            temp = temp_element.text
-            Say(f"The current temperature in {place} is {temp}")
-            return f"The current temperature in {place} is {temp}"
+        # On Windows, `start <cmd>` only works via shell=True. On *nix, splitting
+        # the string is the safe default. We pick per-platform here.
+        if sys.platform.startswith("win"):
+            subprocess.Popen(cmd, shell=True)
         else:
-            Say(f"Sorry, I couldn't find the temperature for {place}")
-            return f"Sorry, I couldn't find the temperature for {place}"
-    except Exception as e:
-        print(f"Error fetching temperature: {e}")
-        Say(f"Sorry, I couldn't find the temperature for {place}")
+            subprocess.Popen(shlex.split(cmd))
+        return True
+    except Exception as exc:
+        Say(f"Sorry, I couldn't open {app_name}: {exc}")
+        return False
 
 
-def FindMeaning(word):
+def OpenCommandPrompt() -> bool:
+    return _launch("cmd")
+
+
+def OpenMicrosoftWord() -> bool:
+    return _launch("word")
+
+
+def OpenVSCode() -> bool:
+    return _launch("vscode")
+
+
+def GetTemperature(place: str) -> str:
+    """Best-effort scrape. Google's HTML changes — treat failures as environmental."""
     try:
-        url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
-        response = requests.get(url)
-        
-        if response.status_code == 200:
-            data = response.json()
-            
-            # Extract meaning from the response
-            if isinstance(data, list) and data:
-                meaning = data[0].get('meanings', [])
-                if meaning:
-                    definition = meaning[0].get('definitions', [])
-                    if definition:
-                        meaning_text = definition[0].get('definition', '')
-                        Say(f"The meaning of '{word}' is: {meaning_text}")
-                        return f"The meaning of '{word}' is: {meaning_text}"
-
-            Say(f"Sorry, I couldn't find the meaning for '{word}'")
+        r = requests.get(f"https://www.google.com/search?q={place} temperature", timeout=5)
+        soup = BeautifulSoup(r.text, "html.parser")
+        elem = soup.find("div", class_="BNeawe iBp4i AP7Wnd")
+        if elem:
+            msg = f"The current temperature in {place} is {elem.text}"
         else:
-            Say(f"Error fetching meaning. Status code: {response.status_code}")
-    except Exception as e:
-        print(f"Error fetching meaning: {e}")
-        Say(f"Sorry, I couldn't find the meaning for '{word}'")
+            msg = f"Sorry, I couldn't find the temperature for {place}"
+    except Exception as exc:
+        msg = f"Sorry, temperature lookup failed: {exc}"
+    Say(msg)
+    return msg
 
 
-def NonInputExecution(query):
-
-    output = None
-
-    query = str(query).lower()
-
-    if "time" in query:
-        output = Time()
-    
-    elif "date" in query:
-        output = Date()
-
-    elif "youtube" in query:
-        OpenYouTube()
-
-    if "command prompt" in query:
-        OpenCommandPrompt()
-
-    elif "word" in query:
-        OpenMicrosoftWord()
-
-    elif "vs code" in query:
-        OpenVSCode()
-
-    return output
-    
-    
-def InputExecution(tag,query):
-    output = None
-
-    if "wikipedia" in tag:
-        name = str(query).replace ("who is","").replace("about","").replace("what is","").replace("wikipedia","").replace("where is","")
-        import wikipedia
-        result = wikipedia.summary(name)
-        Say(result)
-        return result
-
-    elif "google" in tag:
-        query = str(query).replace ("google","")
-        query = query.replace ("search","")
-        import pywhatkit
-        pywhatkit.search(query)
-
-    elif "temperature" in tag:
-        # Extract the location information from the query
-        place = query.replace("temperature", "").strip()
-        return GetTemperature(place)
-        
-
-    elif "explain" in tag:
-        word = query.replace("explain", "").strip()
-        return FindMeaning(word)
+def FindMeaning(word: str) -> str:
+    try:
+        r = requests.get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}", timeout=5)
+        if r.status_code != 200:
+            msg = f"Sorry, I couldn't find the meaning for '{word}'."
+        else:
+            data = r.json()
+            definition = data[0]["meanings"][0]["definitions"][0]["definition"]
+            msg = f"The meaning of '{word}' is: {definition}"
+    except Exception as exc:
+        msg = f"Sorry, dictionary lookup failed: {exc}"
+    Say(msg)
+    return msg

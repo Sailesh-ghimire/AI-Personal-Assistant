@@ -18,11 +18,13 @@
         </div>
         <div class="row-container">
             <div class="box1">
-                <button class="b1" onclick="startMainCode()">Start Voice Assistant</button>
+                <button class="b1" id="startBtn" onclick="startMainCode()">Start Voice Assistant</button>
+                <button class="b1" id="stopBtn" onclick="stopMainCode()" style="display:none;">Stop</button>
             </div>
             <div class="box2">
                 <div class="input" id="inputMessage">Welcome to MADMAX</div>
                 <div class="output" id="outputMessage">Your Personal Assistant</div>
+                <div class="status" id="statusMessage" style="opacity:0.6; font-size:0.85em; margin-top:8px;"></div>
             </div>
         </div>
     </div>
@@ -30,20 +32,38 @@
 
     <script type="text/javascript" src="/eel.js"></script>
     <script type="text/javascript">
+        // Exposed to Python: called whenever the listen loop processes a turn.
+        eel.expose(update_messages);
+        function update_messages(inputText, outputText) {
+            if (inputText) {
+                document.getElementById("inputMessage").innerText = inputText;
+            }
+            if (outputText) {
+                document.getElementById("outputMessage").innerText = outputText;
+            }
+        }
+
+        eel.expose(update_status);
+        function update_status(text) {
+            document.getElementById("statusMessage").innerText = text || "";
+        }
+
         function startMainCode() {
+            document.getElementById("startBtn").style.display = "none";
+            document.getElementById("stopBtn").style.display = "inline-block";
+            document.getElementById("inputMessage").innerText = "User: ...";
+            document.getElementById("outputMessage").innerText = "Assistant: starting...";
 
-            console.log('startMainCode called');
-            // Simulate input message
-            var inputMessage = "User: Hello";
-            document.getElementById("inputMessage").innerText = inputMessage;
+            eel.start_main_code()(function (resp) {
+                console.log("start_main_code:", resp);
+            });
+        }
 
-            // Call Eel function and handle the response
-            eel.start_main_code()(function (response) {
-                console.log('Received response:', response);  // Debug statement
-
-                // Update the HTML elements with the new response structure
-                document.getElementById("inputMessage").innerText = response['response1'];
-                document.getElementById("outputMessage").innerText = response['response2'];
+        function stopMainCode() {
+            eel.stop_main_code()(function (resp) {
+                console.log("stop_main_code:", resp);
+                document.getElementById("startBtn").style.display = "inline-block";
+                document.getElementById("stopBtn").style.display = "none";
             });
         }
     </script>

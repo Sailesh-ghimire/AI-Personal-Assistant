@@ -1,114 +1,110 @@
-from flask import Flask, request, jsonify
-from Speak import Say
-from Listen import Listen
-from Brain import NeuralNet
-from NeuralNetwork import bag_of_words, tokenize
-import random
-import torch
+"""Flask HTTP front-end for MadMax.
+
+Two ways to call POST /process_voice:
+
+1. JSON body: { "text": "what time is it" }
+   Use this from chat-style clients that already have a transcript.
+
+2. multipart/form-data with an `audio` file (WAV/AIFF/FLAC).
+   The file is transcribed with SpeechRecognition (Google Web ASR) and the
+   resulting text is classified. Live mic capture is NOT performed here — that
+   only happens in the Eel desktop app.
+
+Either way, the response is:
+   { "input": <transcribed/received text>, "tag": <intent>, "confidence": <0..1>, "response": <reply> }
+"""
+
 import json
-from Task import InputExecution, NonInputExecution
+import random
+
+from flask import Flask, jsonify, request
 from flask_cors import CORS
+
+import asr
+import llm
+from actions import dispatch as run_action
+from classifier import classify as classify_intent
+from config import config
+from Speak import Say
 
 app = Flask(__name__)
 CORS(app)
 
-# Load model and data
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-FILE = "TrainData3.pth"
-data = torch.load(FILE)
+with open("intents.json", encoding="utf-8") as f:
+    intents = json.load(f)
 
-input_size = data["input_size"]
-hidden_size = data["hidden_size"]
-output_size = data["output_size"]
-all_words = data["all_words"]
-tags = data["tags"]
-model_state = data["model_state"]
+CONFIDENCE_THRESHOLD = config.confidence_threshold
 
-model = NeuralNet(input_size, hidden_size, output_size).to(device)
-model.load_state_dict(model_state)
-model.eval()
 
-intents_file = "intents.json"
-with open(intents_file, "r") as json_data:
-    intents = json.load(json_data)
 
-@app.route('/process_voice', methods=['POST'])
+
+
+
+
+
+@app.route("/process_voice", methods=["POST"])
 def process_voice():
     try:
-        audio_data = request.files['audio']
-        sentence = Listen(audio_data)
-        result = str(sentence)
+        # Pull text from either JSON body or transcribed audio upload.
+        sentence = ""
+        if request.is_json:
+            sentence = (request.get_json(silent=True) or {}).get("text", "")
+        elif "audio" in request.files:
+            sentence = asr.transcribe_file(request.files["audio"])
+        elif "text" in request.form:
+            sentence = request.form["text"]
 
-        # Your existing code for processing user input
-        sentence = tokenize(sentence)
-        X = bag_of_words(sentence, all_words)
-        X = X.reshape(1, X.shape[0])
-        X = torch.from_numpy(X).to(device)
+        sentence = (sentence or "").strip().lower()
+        if not sentence:
+            return jsonify({"error": "no text or audio provided"}), 400
 
-        output = model(X)
+        tag, confidence = classify_intent(sentence)
+        result = {
+            "input": sentence,
+            "tag": tag,
+            "confidence": confidence,
+            "response": "",
+        }
 
-        _, predicted = torch.max(output, dim=1)
+        if confidence <= CONFIDENCE_THRESHOLD:
+            # Optional LLM fallback. Disabled by default; configure under [llm].
+            llm_reply = llm.chat(sentence) if llm.is_active() else ""
+            if llm_reply:
+                Say(llm_reply)
+                result["action"] = "llm"
+                result["response"] = llm_reply
+            else:
+                msg = "I'm sorry, I didn't understand that."
+                Say(msg)
+                result["response"] = msg
+            return jsonify(result)
 
-        tag = tags[predicted.item()]
+        for intent in intents["intents"]:
+            if intent["tag"] != tag:
+                continue
+            reply = random.choice(intent["responses"])
+            action = intent.get("action", "none")
+            result["action"] = action
+            result["response"] = run_action(action, reply, sentence) or reply
+            break
 
-        probs = torch.softmax(output, dim=1)
-        prob = probs[0][predicted.item()]
+        return jsonify(result)
 
-        response = {"response": "Your voice assistant response"}  # Placeholder response
+    except Exception as exc:
+        app.logger.exception("process_voice failed")
+        return jsonify({"error": f"An error occurred: {exc}"}), 500
 
-        if prob.item() > 0.75:
-            for intent in intents['intents']:
-                if tag == intent["tag"]:
-                    reply = random.choice(intent["responses"])
 
-                    # Handle specific actions based on the detected intent
-                    if "time" in reply:
-                        NonInputExecution(reply)
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({
+        "status": "ok",
+        "intents": len(intents["intents"]),
+        "classifier_backend": config.classifier_backend,
+        "asr_backend": config.asr_backend,
+        "llm_backend": config.llm_backend,
+    })
 
-                    elif "date" in reply:
-                        NonInputExecution(reply)
 
-                    elif "wikipedia" in reply:
-                        InputExecution(reply, sentence)
-
-                    elif "google" in reply:
-                        InputExecution(reply, result)
-
-                    elif "youtube" in reply:
-                        NonInputExecution(reply)
-
-                    elif "temperature" in reply:
-                        InputExecution(reply, result)
-
-                    elif "command prompt" in reply:
-                        NonInputExecution(reply)
-
-                    elif "word" in reply:
-                        NonInputExecution(reply)
-
-                    elif "vs code" in reply:
-                        NonInputExecution(reply)
-
-                    elif "send email" in reply:
-                        InputExecution(reply, result)
-
-                    else:
-                        Say(reply)
-
-                    response["response"] = reply  # Update the response with the model's reply
-
-        else:
-            # Handle when the model is not confident enough
-            Say("I'm sorry, I didn't understand that.")
-            response["response"] = "I'm sorry, I didn't understand that."
-
-        return jsonify(response)
-
-    except Exception as e:
-        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
-
-if __name__ == '__main__':
+if __name__ == "__main__":
     app.run(debug=True)
-
-
-

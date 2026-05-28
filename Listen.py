@@ -1,22 +1,11 @@
-import speech_recognition as sr
+"""Thin pass-through kept for backwards compatibility.
 
-def Listen():
-    
-    r= sr.Recognizer()
+Real implementation lives in `asr.py`, which supports multiple backends
+(Google Web ASR / faster-whisper) selectable via `config.toml`.
+"""
 
-    with sr.Microphone() as source:
-        print("Listening...")
-        r.pause_threshold=1
-        audio = r.listen(source,0,4)
+from asr import transcribe_microphone
 
-    try:
-        print("Recognizing...")
-        query = r.recognize_google(audio, language = "en")
-        print(f"you said:{query}")
 
-    except:
-        return ""
-    
-    query = str(query)
-    return query.lower()
-
+def Listen() -> str:
+    return transcribe_microphone()

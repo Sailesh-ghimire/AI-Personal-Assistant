@@ -1,0 +1,155 @@
+[project]
+name = "ai-personal-assistant"
+version = "0.1.0"
+description = "MadMax voice assistant (PyTorch intent classifier + Eel/Flask front-ends)."
+requires-python = ">=3.10,<3.12"
+dependencies = [
+    "beautifulsoup4==4.12.3",
+    "eel>=0.16.0",
+    "flask==3.0.1",
+    "flask-cors>=4.0.0",
+    "googlesearch-python>=1.2.3",
+    "matplotlib==3.8.2",
+    "nltk==3.8.1",
+    "numpy==1.26.3",
+    "pyaudio==0.2.14",
+    "pyttsx3==2.90",
+    "pywhatkit==5.4",
+    "requests==2.31.0",
+    "speechrecognition==3.10.1",
+    "torch==2.2.0",
+    "wikipedia==1.4.0",
+    "comtypes==1.2.1 ; sys_platform == 'win32'",
+    "pypiwin32==223 ; sys_platform == 'win32'",
+    "pywin32==306 ; sys_platform == 'win32'",
+]
+
+[project.scripts]
+madmax = "cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# Flat-layout project: enumerate top-level modules + the plugins package +
+# data files. force-include is the explicit, no-magic way to do this.
+[tool.hatch.build.targets.wheel.force-include]
+"Brain.py"            = "Brain.py"
+"Listen.py"           = "Listen.py"
+"NeuralNetwork.py"    = "NeuralNetwork.py"
+"Speak.py"            = "Speak.py"
+"Task.py"             = "Task.py"
+"Train.py"            = "Train.py"
+"actions.py"          = "actions.py"
+"asr.py"              = "asr.py"
+"classifier.py"       = "classifier.py"
+"cli.py"              = "cli.py"
+"config.py"           = "config.py"
+"eval_classifier.py"  = "eval_classifier.py"
+"madmax_AI.py"        = "madmax_AI.py"
+"servicelayer.py"     = "servicelayer.py"
+"wake_word.py"        = "wake_word.py"
+"plugins"             = "plugins"
+"intents.json"        = "intents.json"
+"config.toml"         = "config.toml"
+"www"                 = "www"
+
+[tool.uv]
+# Editable install — `uv sync` redirects to source rather than copying. Means
+# `madmax` always reflects the working tree without rebuilding.
+package = true
+
+[project.optional-dependencies]
+# Embeddings-based intent classifier (PR4). Pulls sentence-transformers and
+# downloads ~80MB of model weights on first run. Enable in config.toml:
+#   [classifier]
+#   backend = "embeddings"
+# Install with: uv sync --extra embeddings
+embeddings = [
+    "sentence-transformers>=2.7",
+]
+
+# Offline ASR via faster-whisper (PR7). Downloads ~75MB (tiny.en) to ~460MB
+# (small.en) on first run depending on the chosen model. Enable in config.toml:
+#   [asr]
+#   backend = "whisper"
+# Install with: uv sync --extra whisper
+whisper = [
+    "faster-whisper>=1.0",
+]
+
+# Wake-word detection (PR8). openWakeWord ships pretrained small models; for a
+# custom "Hey MadMax" wake word you'd train your own. Enable in config.toml:
+#   [wake_word]
+#   backend = "openwakeword"
+# Install with: uv sync --extra wake
+wake = [
+    "openwakeword>=0.6",
+]
+
+# Neural TTS via edge-tts (PR9). Microsoft Edge online voices. Enable in
+# config.toml:
+#   [voice]
+#   backend = "edge-tts"
+# Install with: uv sync --extra tts
+tts = [
+    "edge-tts>=6.1",
+]
+
+# LLM fallback providers (PR5). Each is its own extra so you only install
+# what you'll actually use.
+llm-gemini = [
+    "google-genai>=0.3",
+]
+llm-anthropic = [
+    "anthropic>=0.40",
+]
+llm-openai = [
+    "openai>=1.50",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pytest>=8.0",
+    "pytest-mock>=3.12",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = [".venv", "venv", "www", "models"]
+
+[tool.ruff.lint]
+# Pragmatic ruleset for a small codebase. Add more as the project stabilizes.
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # bugbear
+    "UP",  # pyupgrade
+    "RUF", # ruff-specific
+]
+ignore = [
+    "E501",   # line length — handled by formatter, not lint
+    "B008",   # default-arg function call (Path() defaults are fine)
+]
+
+[tool.mypy]
+python_version = "3.11"
+# Lenient for now — tighten incrementally. The point right now is just to catch
+# obvious type errors in new code, not to retrofit every legacy function.
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = true
+exclude = ["\\.venv", "venv", "www"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::FutureWarning",
+]
